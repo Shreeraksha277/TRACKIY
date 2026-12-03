@@ -1,0 +1,365 @@
+{% extends 'base.html' %}
+
+{% block content %}
+
+<!-- DASHBOARD HEADER -->
+<div class="dashboard-header">
+  <div>
+    <div class="dashboard-greeting">
+      Good day, <span>{{ current_user.name }}</span> 👋
+    </div>
+    <div class="dashboard-date">Here's your financial overview</div>
+  </div>
+  <div class="dashboard-actions">
+    <a href="/add_transaction" class="btn btn-primary">
+      <i class="bi bi-plus-lg me-1"></i> Add Transaction
+    </a>
+    <a href="/download_report" class="btn btn-success">
+      <i class="bi bi-file-earmark-pdf me-1"></i> PDF
+    </a>
+    <a href="/download_csv" class="btn btn-secondary">
+      <i class="bi bi-file-earmark-spreadsheet me-1"></i> CSV
+    </a>
+  </div>
+</div>
+
+{% if warning_message %}
+<div class="alert alert-danger">
+  <i class="bi bi-exclamation-triangle-fill me-2"></i>{{ warning_message }}
+</div>
+{% endif %}
+
+
+<!-- STAT CARDS ROW 1 -->
+<div class="row g-4 mb-4">
+
+  <div class="col-md-4">
+    <div class="card stat-card balance h-100">
+      <div class="stat-icon"><i class="bi bi-wallet2"></i></div>
+      <div class="stat-label">Total Balance</div>
+      <div class="stat-value"
+           data-count="{{ total_balance }}">₹ {{ total_balance }}</div>
+      <div class="stat-sub">Net position across all transactions</div>
+    </div>
+  </div>
+
+  <div class="col-md-4">
+    <div class="card stat-card income h-100">
+      <div class="stat-icon"><i class="bi bi-arrow-down-circle-fill"></i></div>
+      <div class="stat-label">Total Income</div>
+      <div class="stat-value"
+           data-count="{{ total_income }}" style="color:var(--green);">₹ {{ total_income }}</div>
+      <div class="stat-sub">All income transactions</div>
+    </div>
+  </div>
+
+  <div class="col-md-4">
+    <div class="card stat-card expense h-100">
+      <div class="stat-icon"><i class="bi bi-arrow-up-circle-fill"></i></div>
+      <div class="stat-label">Total Expense</div>
+      <div class="stat-value"
+           data-count="{{ total_expense }}" style="color:var(--red);">₹ {{ total_expense }}</div>
+      <div class="stat-sub">All expense transactions</div>
+    </div>
+  </div>
+
+</div>
+
+
+<!-- STAT CARDS ROW 2 -->
+<div class="row g-4 mb-5">
+
+  <div class="col-md-4">
+    <div class="card stat-card txcount h-100">
+      <div class="stat-icon"><i class="bi bi-receipt"></i></div>
+      <div class="stat-label">Total Transactions</div>
+      <div class="stat-value" style="color:var(--accent-3);">{{ total_transactions }}</div>
+      <div class="stat-sub">All recorded entries</div>
+    </div>
+  </div>
+
+  <div class="col-md-4">
+    <div class="card stat-card hi-income h-100">
+      <div class="stat-icon"><i class="bi bi-trophy-fill"></i></div>
+      <div class="stat-label">Highest Income</div>
+      <div class="stat-value" style="color:var(--green);">₹ {{ highest_income }}</div>
+      <div class="stat-sub">Single largest income</div>
+    </div>
+  </div>
+
+  <div class="col-md-4">
+    <div class="card stat-card hi-expense h-100">
+      <div class="stat-icon"><i class="bi bi-fire"></i></div>
+      <div class="stat-label">Highest Expense</div>
+      <div class="stat-value" style="color:var(--red);">₹ {{ highest_expense }}</div>
+      <div class="stat-sub">Single largest expense</div>
+    </div>
+  </div>
+
+</div>
+
+
+<!-- SEARCH + FILTER -->
+<div class="card filter-bar mb-4">
+  <form method="GET" action="/dashboard">
+    <div class="row g-3 align-items-end">
+
+      <div class="col-md-4">
+        <label class="form-label">Search</label>
+        <input type="text"
+               name="search"
+               class="form-control"
+               placeholder="Search transaction title..."
+               value="{{ request.args.get('search', '') }}">
+      </div>
+
+      <div class="col-md-3">
+        <label class="form-label">Type</label>
+        <select name="type" class="form-select">
+          <option value="All" {% if filter_type == 'All' %}selected{% endif %}>All Transactions</option>
+          <option value="Income" {% if filter_type == 'Income' %}selected{% endif %}>Income Only</option>
+          <option value="Expense" {% if filter_type == 'Expense' %}selected{% endif %}>Expenses Only</option>
+        </select>
+      </div>
+
+      <div class="col-md-3">
+        <label class="form-label">Date</label>
+        <input type="date"
+               name="date"
+               class="form-control"
+               value="{{ selected_date }}">
+      </div>
+
+      <div class="col-md-2 d-grid">
+        <button class="btn btn-primary" style="padding:12px;">
+          <i class="bi bi-funnel-fill me-1"></i> Filter
+        </button>
+      </div>
+
+    </div>
+  </form>
+</div>
+
+
+<!-- TRANSACTION TABLE -->
+<div class="card mb-5">
+  <div class="card-body" style="padding:32px;">
+
+    <div class="section-title mb-4">
+      <i class="bi bi-clock-history me-2" style="color:var(--accent);"></i>
+      Recent Transactions
+    </div>
+
+    <div class="table-responsive">
+      <table class="table table-hover mb-0">
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Category</th>
+            <th>Amount</th>
+            <th>Date</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for transaction in transactions.items %}
+
+            {% if transaction.type == 'Income' %}
+              <tr class="table-success">
+            {% else %}
+              <tr class="table-danger">
+            {% endif %}
+
+              <td>
+                <span style="font-weight:500;">{{ transaction.title }}</span>
+              </td>
+              <td>
+                <span style="background:rgba(255,255,255,0.06); padding:3px 10px; border-radius:20px; font-size:12px; letter-spacing:0.3px;">
+                  {{ transaction.category }}
+                </span>
+              </td>
+              <td>
+                {% if transaction.type == 'Income' %}
+                  <span class="tx-amount-income">+ ₹ {{ transaction.amount }}</span>
+                {% else %}
+                  <span class="tx-amount-expense">− ₹ {{ transaction.amount }}</span>
+                {% endif %}
+              </td>
+              <td style="color:var(--text-secondary); font-size:13px;">{{ transaction.date }}</td>
+              <td>
+                <a href="/edit_transaction/{{ transaction.id }}" class="btn btn-warning btn-sm me-1">
+                  <i class="bi bi-pencil"></i>
+                </a>
+                <a href="/delete_transaction/{{ transaction.id }}" class="btn btn-danger btn-sm">
+                  <i class="bi bi-trash"></i>
+                </a>
+              </td>
+
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+  </div>
+</div>
+
+
+<!-- PAGINATION -->
+<div class="pagination-wrap mb-5">
+  {% if transactions.has_prev %}
+    <a href="{{ url_for('dashboard', page=transactions.prev_num) }}" class="btn btn-dark">
+      <i class="bi bi-chevron-left me-1"></i> Previous
+    </a>
+  {% endif %}
+  {% if transactions.has_next %}
+    <a href="{{ url_for('dashboard', page=transactions.next_num) }}" class="btn btn-dark">
+      Next <i class="bi bi-chevron-right ms-1"></i>
+    </a>
+  {% endif %}
+</div>
+
+
+<!-- CHARTS ROW -->
+<div class="row g-4 mb-4">
+
+  <!-- Doughnut -->
+  <div class="col-md-6">
+    <div class="card chart-card h-100">
+      <div class="chart-title">
+        <i class="bi bi-pie-chart-fill me-2" style="color:var(--accent);"></i>
+        Income vs Expense
+      </div>
+      <div style="max-width:320px; margin:auto;">
+        <canvas id="expenseChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pie -->
+  <div class="col-md-6">
+    <div class="card chart-card h-100">
+      <div class="chart-title">
+        <i class="bi bi-grid-3x3-gap-fill me-2" style="color:var(--accent-2);"></i>
+        Category Breakdown
+      </div>
+      <div style="max-width:320px; margin:auto;">
+        <canvas id="categoryChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Monthly Bar -->
+<div class="card chart-card mb-5">
+  <div class="chart-title">
+    <i class="bi bi-bar-chart-fill me-2" style="color:var(--accent-3);"></i>
+    Monthly Expense Trend
+  </div>
+  <div style="max-width:800px; margin:auto;">
+    <canvas id="monthlyChart"></canvas>
+  </div>
+</div>
+
+
+<!-- CHART SCRIPTS -->
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  if (typeof Chart === 'undefined') return;
+
+  const chartDefaults = {
+    color: '#9ca3af',
+    borderColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: 'transparent'
+  };
+
+  Chart.defaults.color = chartDefaults.color;
+
+  // Doughnut
+  const income  = parseFloat("{{ total_income }}")  || 0;
+  const expense = parseFloat("{{ total_expense }}") || 0;
+
+  new Chart(document.getElementById('expenseChart'), {
+    type: 'doughnut',
+    data: {
+      labels: ['Income', 'Expense'],
+      datasets: [{
+        data: [income, expense],
+        backgroundColor: ['rgba(16,217,160,0.85)', 'rgba(244,63,94,0.85)'],
+        borderColor: ['rgba(16,217,160,0.3)', 'rgba(244,63,94,0.3)'],
+        borderWidth: 2,
+        hoverOffset: 8
+      }]
+    },
+    options: {
+      responsive: true,
+      cutout: '68%',
+      plugins: {
+        legend: { labels: { color: '#9ca3af', padding: 16, font: { family: 'DM Sans' } } }
+      }
+    }
+  });
+
+  // Monthly Bar
+  const monthlyLabels  = JSON.parse('{{ monthly_labels | tojson | safe }}');
+  const monthlyAmounts = JSON.parse('{{ monthly_amounts | tojson | safe }}');
+
+  new Chart(document.getElementById('monthlyChart'), {
+    type: 'bar',
+    data: {
+      labels: monthlyLabels,
+      datasets: [{
+        label: 'Monthly Expenses',
+        data: monthlyAmounts,
+        backgroundColor: 'rgba(99,102,241,0.7)',
+        borderColor: 'rgba(99,102,241,1)',
+        borderWidth: 1,
+        borderRadius: 6,
+        hoverBackgroundColor: 'rgba(99,102,241,0.9)'
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: {
+        legend: { labels: { color: '#9ca3af', font: { family: 'DM Sans' } } }
+      },
+      scales: {
+        x: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#6b7280' } },
+        y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#6b7280' } }
+      }
+    }
+  });
+
+  // Category Pie
+  const categoryLabels  = JSON.parse('{{ category_labels | tojson | safe }}');
+  const categoryAmounts = JSON.parse('{{ category_amounts | tojson | safe }}');
+
+  new Chart(document.getElementById('categoryChart'), {
+    type: 'pie',
+    data: {
+      labels: categoryLabels,
+      datasets: [{
+        data: categoryAmounts,
+        backgroundColor: [
+          'rgba(99,102,241,0.8)', 'rgba(16,217,160,0.8)', 'rgba(244,63,94,0.8)',
+          'rgba(245,158,11,0.8)', 'rgba(6,182,212,0.8)',  'rgba(139,92,246,0.8)',
+          'rgba(236,72,153,0.8)','rgba(34,197,94,0.8)',   'rgba(251,146,60,0.8)',
+          'rgba(148,163,184,0.8)'
+        ],
+        borderColor: 'rgba(255,255,255,0.08)',
+        borderWidth: 1,
+        hoverOffset: 6
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: {
+        legend: { labels: { color: '#9ca3af', padding: 12, font: { family: 'DM Sans' } } }
+      }
+    }
+  });
+});
+</script>
+
+{% endblock %}

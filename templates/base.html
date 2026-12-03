@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TRACKIFY — Premium Finance</title>
+
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,300&display=swap" rel="stylesheet">
+
+  <!-- Bootstrap CSS -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+
+  <!-- Bootstrap Icons -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+
+  <!-- Custom CSS -->
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+
+<body id="body">
+
+<!-- ═══════════════════════════════════════
+     INTRO ANIMATION
+═══════════════════════════════════════ -->
+<div id="trackiy-intro">
+  <canvas id="intro-canvas"></canvas>
+  <div class="intro-glow-bg"></div>
+  <div class="intro-scanlines"></div>
+
+  <div class="intro-content">
+    <!-- Logo mark -->
+    <div class="intro-logo-mark">
+      <svg viewBox="0 0 80 80" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="lg1" x1="0" y1="0" x2="80" y2="80" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#6366f1"/>
+            <stop offset="50%" stop-color="#8b5cf6"/>
+            <stop offset="100%" stop-color="#06b6d4"/>
+          </linearGradient>
+        </defs>
+        <rect width="80" height="80" rx="20" fill="url(#lg1)" opacity="0.15"/>
+        <rect x="1" y="1" width="78" height="78" rx="19" stroke="url(#lg1)" stroke-width="1.5" opacity="0.6"/>
+        <!-- T shape mark -->
+        <rect x="18" y="24" width="44" height="7" rx="3.5" fill="url(#lg1)"/>
+        <rect x="36.5" y="31" width="7" height="26" rx="3.5" fill="url(#lg1)"/>
+        <!-- small accent dots -->
+        <circle cx="22" cy="62" r="3" fill="url(#lg1)" opacity="0.6"/>
+        <circle cx="58" cy="62" r="3" fill="url(#lg1)" opacity="0.6"/>
+      </svg>
+    </div>
+
+    <!-- Brand name -->
+    <div class="intro-title">TRACKIFY</div>
+
+    <!-- Tagline -->
+    <div class="intro-tagline">Your money. Your clarity.</div>
+
+    <!-- Progress bar -->
+    <div class="intro-progress-wrap">
+      <div class="intro-progress-bar"></div>
+    </div>
+  </div>
+</div>
+<!-- /intro -->
+
+
+<!-- ═══════════════════════════════════════
+     NAVBAR
+═══════════════════════════════════════ -->
+<nav class="navbar navbar-expand-lg navbar-dark shadow">
+  <div class="container">
+
+    <a class="navbar-brand" href="/">
+      <div class="brand-icon">
+        <i class="bi bi-lightning-charge-fill" style="-webkit-text-fill-color:white;"></i>
+      </div>
+      TRACKIFY
+    </a>
+
+    <button class="navbar-toggler border-0" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+
+    <div class="collapse navbar-collapse" id="navbarNav">
+      <div class="ms-auto d-flex align-items-center gap-2">
+
+        <!-- Theme toggle button (kept for backend compatibility) -->
+        <button id="themeToggle" class="btn" style="display:none;">🌙 Dark</button>
+
+        {% if current_user.is_authenticated %}
+          <a class="nav-link" href="/dashboard"><i class="bi bi-grid-1x2 me-1"></i>Dashboard</a>
+          <a class="nav-link" href="/profile"><i class="bi bi-person me-1"></i>Profile</a>
+          <a class="nav-link" href="/logout" style="color:var(--red) !important;">
+            <i class="bi bi-box-arrow-right me-1"></i>Logout
+          </a>
+        {% else %}
+          <a class="nav-link" href="/">Home</a>
+          <a class="nav-link" href="/login">Login</a>
+          <a href="/signup" class="btn btn-primary btn-sm ms-2" style="border-radius:8px !important;">Get Started</a>
+        {% endif %}
+
+      </div>
+    </div>
+
+  </div>
+</nav>
+
+
+<!-- ═══════════════════════════════════════
+     MAIN CONTENT
+═══════════════════════════════════════ -->
+<div class="container mt-5">
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ category }} alert-dismissible fade show">
+          {{ message }}
+          <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        </div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  {% block content %}{% endblock %}
+
+</div>
+
+
+<!-- ═══════════════════════════════════════
+     SCRIPTS
+═══════════════════════════════════════ -->
+<!-- Bootstrap JS -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+
+<!-- Chart JS -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+
+<!-- GSAP -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+
+<!-- ═══ INTRO ANIMATION SCRIPT ═══ -->
+<script>
+(function() {
+  var intro = document.getElementById('trackiy-intro');
+  var canvas = document.getElementById('intro-canvas');
+  var ctx = canvas.getContext('2d');
+
+  // --- Canvas setup ---
+  function resize() {
+    canvas.width  = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  // --- Particle system ---
+  var particles = [];
+  var NUM = 80;
+
+  function rand(a, b) { return a + Math.random() * (b - a); }
+
+  for (var i = 0; i < NUM; i++) {
+    particles.push({
+      x:    rand(0, canvas.width),
+      y:    rand(0, canvas.height),
+      r:    rand(0.5, 2.5),
+      vx:   rand(-0.3, 0.3),
+      vy:   rand(-0.5, -0.1),
+      o:    rand(0.1, 0.6),
+      hue:  Math.random() > 0.5 ? 240 : 190  // indigo or cyan
+    });
+  }
+
+  function drawParticles() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    particles.forEach(function(p) {
+      ctx.save();
+      ctx.globalAlpha = p.o;
+      ctx.fillStyle   = 'hsl(' + p.hue + ', 80%, 65%)';
+      ctx.shadowColor = 'hsl(' + p.hue + ', 80%, 65%)';
+      ctx.shadowBlur  = 8;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      p.x  += p.vx;
+      p.y  += p.vy;
+      p.o  += rand(-0.005, 0.005);
+      p.o   = Math.max(0.05, Math.min(0.7, p.o));
+
+      if (p.y < -10) { p.y = canvas.height + 10; p.x = rand(0, canvas.width); }
+      if (p.x < 0 || p.x > canvas.width) p.vx *= -1;
+    });
+  }
+
+  var raf;
+  function loop() { drawParticles(); raf = requestAnimationFrame(loop); }
+  loop();
+
+  // --- Dismiss intro after delay ---
+  var TOTAL_DURATION = 3600; // ms before fade
+
+  setTimeout(function() {
+    intro.classList.add('fade-out');
+    setTimeout(function() {
+      cancelAnimationFrame(raf);
+      intro.style.display = 'none';
+    }, 900);
+  }, TOTAL_DURATION);
+
+  // Click to skip
+  intro.addEventListener('click', function() {
+    intro.classList.add('fade-out');
+    setTimeout(function() {
+      cancelAnimationFrame(raf);
+      intro.style.display = 'none';
+    }, 900);
+  });
+
+  // --- Dark mode toggle (kept for backend compatibility) ---
+  var themeButton = document.getElementById('themeToggle');
+  var body = document.getElementById('body');
+  if (localStorage.getItem('theme') === 'dark') {
+    body.classList.add('bg-dark');
+    body.classList.add('text-light');
+  }
+  if (themeButton) {
+    themeButton.addEventListener('click', function() {
+      body.classList.toggle('bg-dark');
+      body.classList.toggle('text-light');
+      localStorage.setItem('theme', body.classList.contains('bg-dark') ? 'dark' : 'light');
+    });
+  }
+})();
+</script>
+
+<!-- Page enter animation via GSAP -->
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  // Animate cards into view
+  var cards = document.querySelectorAll('.card');
+  cards.forEach(function(card, i) {
+    card.style.opacity = '0';
+    card.style.transform = 'translateY(20px)';
+    setTimeout(function() {
+      card.style.transition = 'opacity 0.5s ease, transform 0.5s ease';
+      card.style.opacity = '1';
+      card.style.transform = 'translateY(0)';
+    }, 3800 + i * 80); // after intro fades
+  });
+
+  // Animate stat values
+  var statValues = document.querySelectorAll('.stat-value[data-count]');
+  statValues.forEach(function(el) {
+    var target = parseFloat(el.getAttribute('data-count')) || 0;
+    var isInt  = Number.isInteger(target);
+    var start  = 0;
+    var dur    = 1200;
+    var startTime = null;
+    setTimeout(function() {
+      function step(ts) {
+        if (!startTime) startTime = ts;
+        var progress = Math.min((ts - startTime) / dur, 1);
+        var ease     = 1 - Math.pow(1 - progress, 3);
+        var val      = start + (target - start) * ease;
+        el.textContent = isInt ? Math.round(val).toLocaleString() : '₹ ' + val.toLocaleString('en-IN', {maximumFractionDigits: 2});
+        if (progress < 1) requestAnimationFrame(step);
+      }
+      requestAnimationFrame(step);
+    }, 3900);
+  });
+});
+</script>
+
+</body>
+</html>

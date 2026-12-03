@@ -1,0 +1,84 @@
+{% extends 'base.html' %}
+
+{% block content %}
+
+<!-- HERO SECTION -->
+<div class="hero-section">
+
+  <div class="hero-badge">
+    <span class="dot"></span>
+    Premium Finance Intelligence
+  </div>
+
+  <h1 class="hero-title">
+    Master your <span class="grad-text">finances</span><br>
+    with clarity
+  </h1>
+
+  <p class="hero-desc">
+    Track income, monitor expenses, visualize analytics, and
+    build lasting financial habits — all in one elegant platform.
+  </p>
+
+  <div class="hero-actions">
+    <a href="/signup" class="btn btn-primary btn-lg">
+      <i class="bi bi-lightning-charge-fill me-2"></i>Get Started Free
+    </a>
+    <a href="/login" class="btn btn-secondary btn-lg">
+      Sign In <i class="bi bi-arrow-right ms-2"></i>
+    </a>
+  </div>
+
+</div>
+
+
+<!-- FEATURES -->
+<div class="row mt-4 g-4">
+
+  <div class="col-md-4">
+    <div class="card feature-card h-100">
+      <div class="feature-icon">
+        <i class="bi bi-wallet2" style="color:var(--accent);"></i>
+      </div>
+      <div class="feature-title">Track Expenses</div>
+      <p class="feature-desc">
+        Add, categorize, and manage your daily transactions with a
+        beautiful, intuitive interface.
+      </p>
+    </div>
+  </div>
+
+  <div class="col-md-4">
+    <div class="card feature-card h-100">
+      <div class="feature-icon">
+        <i class="bi bi-bar-chart-fill" style="color:var(--green);"></i>
+      </div>
+      <div class="feature-title">Visual Analytics</div>
+      <p class="feature-desc">
+        Understand your spending patterns with stunning charts,
+        category breakdowns, and monthly trends.
+      </p>
+    </div>
+  </div>
+
+  <div class="col-md-4">
+    <div class="card feature-card h-100">
+      <div class="feature-icon">
+        <i class="bi bi-file-earmark-pdf-fill" style="color:var(--red);"></i>
+      </div>
+      <div class="feature-title">PDF Reports</div>
+      <p class="feature-desc">
+        Export premium financial reports as PDF or CSV anytime,
+        anywhere. Always be audit-ready.
+      </p>
+    </div>
+  </div>
+
+</div>
+
+<!-- FOOTER -->
+<div class="site-footer">
+  <p>© 2026 · Built with Flask · All rights reserved.</p>
+</div>
+
+{% endblock %}

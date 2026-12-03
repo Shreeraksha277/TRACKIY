@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+
+{% block content %}
+
+<div class="auth-wrap">
+  <div class="col-12">
+    <div class="card auth-card">
+
+      <div class="auth-eyebrow">Start your financial journey</div>
+      <h2 class="auth-title">Create your account</h2>
+
+      <form method="POST">
+
+        <div class="mb-4">
+          <label class="form-label">Full Name</label>
+          <input type="text"
+                 name="name"
+                 class="form-control"
+                 placeholder="Your full name"
+                 autocomplete="name">
+        </div>
+
+        <div class="mb-4">
+          <label class="form-label">Email Address</label>
+          <input type="email"
+                 name="email"
+                 class="form-control"
+                 placeholder="you@example.com"
+                 autocomplete="email">
+        </div>
+
+        <div class="mb-4">
+          <label class="form-label">Password</label>
+          <input type="password"
+                 name="password"
+                 class="form-control"
+                 placeholder="Create a strong password"
+                 autocomplete="new-password">
+        </div>
+
+        <button class="btn btn-primary w-100" style="padding:14px;">
+          <i class="bi bi-lightning-charge-fill me-2"></i>Create Account
+        </button>
+
+      </form>
+
+      <p style="text-align:center; font-size:13px; color:var(--text-muted); margin-top:20px;">
+        Already have an account?
+        <a href="/login" style="color:var(--accent); text-decoration:none; font-weight:500;">Sign in →</a>
+      </p>
+
+    </div>
+  </div>
+</div>
+
+{% endblock %}

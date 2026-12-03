@@ -1,0 +1,57 @@
+{% extends 'base.html' %}
+
+{% block content %}
+
+<div class="row justify-content-center" style="padding: 40px 0;">
+  <div class="col-md-6">
+    <div class="card form-card">
+
+      <!-- Avatar -->
+      <div class="profile-avatar">
+        {{ current_user.name[0].upper() }}
+      </div>
+
+      <h2 style="font-family:var(--font-display);font-size:22px;font-weight:700;text-align:center;margin-bottom:4px;">
+        {{ current_user.name }}
+      </h2>
+      <p style="color:var(--text-muted);font-size:13px;text-align:center;margin-bottom:32px;">
+        {{ current_user.email }}
+      </p>
+
+      <!-- Read-only info -->
+      <div class="mb-4">
+        <label class="form-label">Full Name</label>
+        <input type="text" class="form-control" value="{{ current_user.name }}" readonly
+               style="opacity:0.6;cursor:not-allowed;">
+      </div>
+
+      <div class="mb-4">
+        <label class="form-label">Email Address</label>
+        <input type="email" class="form-control" value="{{ current_user.email }}" readonly
+               style="opacity:0.6;cursor:not-allowed;">
+      </div>
+
+      <hr style="margin: 28px 0;">
+
+      <p style="font-size:13px;color:var(--text-muted);margin-bottom:20px;">
+        <i class="bi bi-shield-lock me-1" style="color:var(--accent);"></i>
+        Change your password below
+      </p>
+
+      <form method="POST">
+        <div class="mb-4">
+          <label class="form-label">New Password</label>
+          <input type="password" name="password" class="form-control"
+                 placeholder="Enter new password" required>
+        </div>
+
+        <button class="btn btn-primary w-100" style="padding:14px;">
+          <i class="bi bi-shield-check me-2"></i>Update Password
+        </button>
+      </form>
+
+    </div>
+  </div>
+</div>
+
+{% endblock %}
