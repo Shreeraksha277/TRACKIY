@@ -1,1094 +1,551 @@
 import csv
+import io
+import os
+import secrets
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
-from flask import (
-    Flask,
-    render_template,
-    request,
-    redirect,
-    url_for,
-    flash,
-    make_response
-)
-
+from flask import (Flask, abort, flash, make_response, redirect, render_template,
+                   request, send_from_directory, url_for)
+from flask_login import (LoginManager, UserMixin, current_user, login_required,
+                         login_user, logout_user)
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import UniqueConstraint
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
 
-from flask_login import (
-    LoginManager,
-    UserMixin,
-    login_user,
-    logout_user,
-    login_required,
-    current_user
-)
-
-from werkzeug.security import (
-    generate_password_hash,
-    check_password_hash
-)
-
-from reportlab.pdfgen import canvas
-from reportlab.lib.pagesizes import A4
-from reportlab.lib import colors
-from reportlab.lib.units import mm, cm
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_RIGHT
-from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
-    HRFlowable, KeepTogether
-)
-from reportlab.graphics.shapes import Drawing, Rect, String, Wedge, Circle
-from reportlab.graphics import renderPDF
-from reportlab.graphics.charts.piecharts import Pie
-from reportlab.graphics.charts.barcharts import VerticalBarChart
-
-from io import BytesIO
-import datetime
-import math
-
-
-# =========================
-# FLASK APP
-# =========================
-
+BASE_DIR = Path(__file__).resolve().parent
 app = Flask(__name__)
-
-app.config['SECRET_KEY'] = 'secret123'
-
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///database.db'
-
-
+app.config.update(
+    SECRET_KEY=os.environ.get('SECRET_KEY') or secrets.token_hex(32),
+    SQLALCHEMY_DATABASE_URI=os.environ.get('DATABASE_URL', 'sqlite:///' + str(BASE_DIR / 'instance' / 'database.db')),
+    SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    MAX_CONTENT_LENGTH=5 * 1024 * 1024,
+    UPLOAD_FOLDER=str(BASE_DIR / 'instance' / 'receipts'),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE', '0') == '1',
+)
+Path(app.config['UPLOAD_FOLDER']).mkdir(parents=True, exist_ok=True)
 db = SQLAlchemy(app)
-
-
-# =========================
-# LOGIN MANAGER
-# =========================
-
-login_manager = LoginManager()
-
-login_manager.init_app(app)
-
+login_manager = LoginManager(app)
 login_manager.login_view = 'login'
+
+
+class User(UserMixin, db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100))
+    email = db.Column(db.String(100), unique=True)
+    password = db.Column(db.String(200))
+
+
+class Transaction(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(100))
+    amount = db.Column(db.Float)
+    category = db.Column(db.String(50))
+    type = db.Column(db.String(20))
+    date = db.Column(db.String(50))
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), index=True)
+    description = db.Column(db.Text)
+    receipt_filename = db.Column(db.String(255))
+    recurring_id = db.Column(db.Integer)
+
+
+class Budget(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    month = db.Column(db.String(7), nullable=False)
+    category = db.Column(db.String(50), nullable=False, default='Overall')
+    limit_amount = db.Column(db.Float, nullable=False)
+    __table_args__ = (UniqueConstraint('user_id', 'month', 'category', name='uq_budget_user_month_category'),)
+
+
+class SavingsGoal(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    name = db.Column(db.String(100), nullable=False)
+    target_amount = db.Column(db.Float, nullable=False)
+    saved_amount = db.Column(db.Float, nullable=False, default=0)
+    target_date = db.Column(db.String(10))
+
+
+class RecurringPayment(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    title = db.Column(db.String(100), nullable=False)
+    amount = db.Column(db.Float, nullable=False)
+    category = db.Column(db.String(50), nullable=False)
+    type = db.Column(db.String(20), nullable=False, default='Expense')
+    frequency = db.Column(db.String(20), nullable=False)
+    next_date = db.Column(db.String(10), nullable=False)
+    end_date = db.Column(db.String(10))
+    active = db.Column(db.Boolean, nullable=False, default=True)
+
+
+class Notice(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    message = db.Column(db.String(255), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    read = db.Column(db.Boolean, default=False, nullable=False)
+    fingerprint = db.Column(db.String(120), unique=True)
+
+
+class Preference(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), unique=True, nullable=False)
+    theme = db.Column(db.String(10), default='light', nullable=False)
+    currency = db.Column(db.String(5), default='INR', nullable=False)
 
 
 @login_manager.user_loader
 def load_user(user_id):
-
-    return User.query.get(int(user_id))
-
-
-# =========================
-# DATABASE TABLES
-# =========================
-
-class User(UserMixin, db.Model):
-
-    id = db.Column(
-        db.Integer,
-        primary_key=True
-    )
-
-    name = db.Column(
-        db.String(100)
-    )
-
-    email = db.Column(
-        db.String(100),
-        unique=True
-    )
-
-    password = db.Column(
-        db.String(200)
-    )
+    return db.session.get(User, int(user_id))
 
 
-class Transaction(db.Model):
-
-    id = db.Column(
-        db.Integer,
-        primary_key=True
-    )
-
-    title = db.Column(
-        db.String(100)
-    )
-
-    amount = db.Column(
-        db.Float
-    )
-
-    category = db.Column(
-        db.String(50)
-    )
-
-    type = db.Column(
-        db.String(20)
-    )
-
-    date = db.Column(
-        db.String(50)
-    )
-
-    user_id = db.Column(
-        db.Integer,
-        db.ForeignKey('user.id')
-    )
+def ensure_schema():
+    """Add only nullable metadata columns to legacy SQLite tables; existing rows remain intact."""
+    db.create_all()
+    if db.engine.dialect.name == 'sqlite':
+        with db.engine.begin() as conn:
+            existing = {row[1] for row in conn.exec_driver_sql('PRAGMA table_info(transaction)').fetchall()}
+            for name, sql_type in [('description', 'TEXT'), ('receipt_filename', 'VARCHAR(255)'), ('recurring_id', 'INTEGER')]:
+                if name not in existing:
+                    conn.exec_driver_sql(f'ALTER TABLE "transaction" ADD COLUMN {name} {sql_type}')
 
 
-# =========================
-# HOME PAGE
-# =========================
+@app.before_request
+def initialize_schema():
+    if not getattr(app, '_schema_ready', False):
+        with app.app_context():
+            ensure_schema()
+        app._schema_ready = True
+
+
+def tx_date(tx):
+    try:
+        return date.fromisoformat(tx.date[:10])
+    except (ValueError, TypeError):
+        return date.min
+
+
+def owned_tx(tx_id):
+    return Transaction.query.filter_by(id=tx_id, user_id=current_user.id).first_or_404()
+
+
+def owned(model, item_id):
+    return model.query.filter_by(id=item_id, user_id=current_user.id).first_or_404()
+
+
+def notice(message, fingerprint):
+    if not Notice.query.filter_by(fingerprint=fingerprint).first():
+        db.session.add(Notice(user_id=current_user.id, message=message, fingerprint=fingerprint))
+
+
+def current_month():
+    return date.today().strftime('%Y-%m')
+
+
+def month_totals(month, kind=None):
+    q = Transaction.query.filter(Transaction.user_id == current_user.id, Transaction.date.startswith(month))
+    if kind:
+        q = q.filter_by(type=kind)
+    return sum(float(t.amount or 0) for t in q.all())
+
+
+def prepare_recurring():
+    """Catch up due schedules once; recurring_id/date lookup makes retries idempotent."""
+    today = date.today()
+    payments = RecurringPayment.query.filter_by(user_id=current_user.id, active=True).all()
+    changed = False
+    for item in payments:
+        try:
+            due = date.fromisoformat(item.next_date)
+        except ValueError:
+            continue
+        while due <= today and (not item.end_date or due.isoformat() <= item.end_date):
+            exists = Transaction.query.filter_by(user_id=current_user.id, recurring_id=item.id, date=due.isoformat()).first()
+            if not exists:
+                db.session.add(Transaction(title=item.title, amount=item.amount, category=item.category,
+                                           type=item.type, date=due.isoformat(), user_id=current_user.id,
+                                           recurring_id=item.id))
+            notice(f"Recurring payment '{item.title}' is due today.", f'recurring:{item.id}:{due.isoformat()}')
+            if item.frequency == 'weekly':
+                due += timedelta(days=7)
+            elif item.frequency == 'monthly':
+                year, month = due.year + (due.month == 12), (due.month % 12) + 1
+                due = date(year, month, min(due.day, 28))
+            else:
+                try:
+                    due = due.replace(year=due.year + 1)
+                except ValueError:
+                    due = due.replace(year=due.year + 1, day=28)
+            changed = True
+        if changed:
+            item.next_date = due.isoformat()
+    if changed:
+        db.session.commit()
+
+
+@app.context_processor
+def shared_context():
+    if current_user.is_authenticated:
+        unread = Notice.query.filter_by(user_id=current_user.id, read=False).count()
+        pref = Preference.query.filter_by(user_id=current_user.id).first()
+        return {'unread_count': unread, 'user_theme': pref.theme if pref else 'light'}
+    return {'unread_count': 0, 'user_theme': 'light'}
+
 
 @app.route('/')
 def home():
+    return redirect(url_for('dashboard')) if current_user.is_authenticated else render_template('home.html')
 
-    return render_template('home.html')
-
-
-# =========================
-# SIGNUP PAGE
-# =========================
 
 @app.route('/signup', methods=['GET', 'POST'])
 def signup():
-
     if request.method == 'POST':
-
-        name = request.form['name']
-
-        email = request.form['email']
-
-        password = generate_password_hash(
-            request.form['password']
-        )
-
-        existing_user = User.query.filter_by(
-            email=email
-        ).first()
-
-        if existing_user:
-
-            flash(
-                'Email already exists!',
-                'danger'
-            )
-
-            return redirect(
-                url_for('signup')
-            )
-
-        new_user = User(
-
-            name=name,
-
-            email=email,
-
-            password=password
-
-        )
-
-        db.session.add(new_user)
-
-        db.session.commit()
-
-        flash(
-            'Account created successfully!',
-            'success'
-        )
-
-        return redirect(
-            url_for('login')
-        )
-
+        name, email, password = (request.form.get(k, '').strip() for k in ('name', 'email', 'password'))
+        if len(name) < 2 or '@' not in email or len(password) < 8:
+            flash('Enter a name, valid email, and password with at least 8 characters.', 'danger')
+        elif User.query.filter_by(email=email.lower()).first():
+            flash('An account with that email already exists.', 'danger')
+        else:
+            user = User(name=name[:100], email=email.lower(), password=generate_password_hash(password))
+            db.session.add(user); db.session.flush()
+            db.session.add(Preference(user_id=user.id)); db.session.commit()
+            flash('Account created. You can now sign in.', 'success')
+            return redirect(url_for('login'))
     return render_template('signup.html')
 
 
-# =========================
-# LOGIN PAGE
-# =========================
-
 @app.route('/login', methods=['GET', 'POST'])
 def login():
-
     if request.method == 'POST':
-
-        email = request.form['email']
-
-        password = request.form['password']
-
-        user = User.query.filter_by(
-            email=email
-        ).first()
-
-        if user and check_password_hash(
-            user.password,
-            password
-        ):
-
+        user = User.query.filter_by(email=request.form.get('email', '').strip().lower()).first()
+        if user and check_password_hash(user.password, request.form.get('password', '')):
             login_user(user)
-
-            flash(
-                'Login successful!',
-                'success'
-            )
-
-            return redirect(
-                url_for('dashboard')
-            )
-
-        else:
-
-            flash(
-                'Invalid email or password!',
-                'danger'
-            )
-
+            return redirect(url_for('dashboard'))
+        flash('Invalid email or password.', 'danger')
     return render_template('login.html')
 
 
-# =========================
-# DASHBOARD
-# =========================
+@app.route('/logout', methods=['GET', 'POST'])
+@login_required
+def logout():
+    logout_user()
+    return redirect(url_for('home'))
+
 
 @app.route('/dashboard')
 @login_required
 def dashboard():
-
-    search = request.args.get(
-        'search',
-        ''
-    )
-
-    selected_date = request.args.get(
-        'date',
-        ''
-    )
-
-    filter_type = request.args.get(
-        'type',
-        'All'
-    )
-
-    page = request.args.get(
-        'page',
-        1,
-        type=int
-    )
-
-    # =========================
-    # BASE QUERY
-    # =========================
-
-    transactions_query = Transaction.query.filter(
-        Transaction.user_id == current_user.id,
-        Transaction.title.contains(search)
-    )
-
-    # =========================
-    # DATE FILTER
-    # =========================
-
-    if selected_date != '':
-
-        transactions_query = transactions_query.filter(
-            Transaction.date == selected_date
-        )
-
-    # =========================
-    # TYPE FILTER
-    # =========================
-
-    if filter_type != 'All':
-
-        transactions_query = transactions_query.filter(
-            Transaction.type == filter_type
-        )
-
-    # =========================
-    # ALL TRANSACTIONS
-    # =========================
-
-    all_transactions = transactions_query.order_by(
-        Transaction.id.desc()
-    ).all()
-
-    # =========================
-    # PAGINATION
-    # =========================
-
-    transactions = transactions_query.order_by(
-        Transaction.id.desc()
-    ).paginate(
-        page=page,
-        per_page=5
-    )
-
-    # =========================
-    # TOTALS
-    # =========================
-
-    total_income = 0
-
-    total_expense = 0
-
-    for transaction in all_transactions:
-
-        if transaction.type == 'Income':
-
-            total_income += float(
-                transaction.amount
-            )
-
-        else:
-
-            total_expense += float(
-                transaction.amount
-            )
-
-    total_balance = (
-        total_income - total_expense
-    )
-
-    # =========================
-    # EXTRA STATISTICS
-    # =========================
-
-    total_transactions = len(
-        all_transactions
-    )
-
-    highest_expense = 0
-
-    highest_income = 0
-
-    for transaction in all_transactions:
-
-        if transaction.type == 'Expense':
-
-            if float(transaction.amount) > highest_expense:
-
-                highest_expense = float(
-                    transaction.amount
-                )
-
-        else:
-
-            if float(transaction.amount) > highest_income:
-
-                highest_income = float(
-                    transaction.amount
-                )
-
-    # =========================
-    # EXPENSE WARNING
-    # =========================
-
-    expense_limit = 10000
-
-    warning_message = None
-
-    if total_expense > expense_limit:
-
-        warning_message = (
-            f"Warning! Your expenses exceeded ₹{expense_limit}"
-        )
-
-    # =========================
-    # MONTHLY GRAPH DATA
-    # =========================
-
-    monthly_labels = []
-
-    monthly_amounts = []
-
-    for transaction in all_transactions:
-
-        month = transaction.date[:7]
-
-        if month not in monthly_labels:
-
-            monthly_labels.append(month)
-
-            monthly_amounts.append(0)
-
-        index = monthly_labels.index(month)
-
-        if transaction.type == 'Expense':
-
-            monthly_amounts[index] += float(
-                transaction.amount
-            )
-
-    # =========================
-    # CATEGORY GRAPH DATA
-    # =========================
-
-    category_data = {}
-
-    for transaction in all_transactions:
-
-        if transaction.type == 'Expense':
-
-            category = transaction.category
-
-            if category not in category_data:
-
-                category_data[category] = 0
-
-            category_data[category] += float(
-                transaction.amount
-            )
-
-    category_labels = list(
-        category_data.keys()
-    )
-
-    category_amounts = list(
-        category_data.values()
-    )
-
-    return render_template(
-
-        'dashboard.html',
-
-        transactions=transactions,
-
-        total_income=total_income,
-
-        total_expense=total_expense,
-
-        total_balance=total_balance,
-
-        monthly_labels=monthly_labels,
-
-        monthly_amounts=monthly_amounts,
-
-        category_labels=category_labels,
-
-        category_amounts=category_amounts,
-
-        filter_type=filter_type,
-
-        selected_date=selected_date,
-
-        total_transactions=total_transactions,
-
-        warning_message=warning_message,
-
-        highest_expense=highest_expense,
-
-        highest_income=highest_income
-
-    )
-
-
-# =========================
-# ADD TRANSACTION
-# =========================
-
-@app.route(
-    '/add_transaction',
-    methods=['GET', 'POST']
-)
+    prepare_recurring()
+    all_tx = Transaction.query.filter_by(user_id=current_user.id).all()
+    today = date.today(); month = today.strftime('%Y-%m')
+    income = sum(float(t.amount or 0) for t in all_tx if t.type == 'Income')
+    expense = sum(float(t.amount or 0) for t in all_tx if t.type == 'Expense')
+    mi = sum(float(t.amount or 0) for t in all_tx if t.type == 'Income' and t.date.startswith(month))
+    me = sum(float(t.amount or 0) for t in all_tx if t.type == 'Expense' and t.date.startswith(month))
+    categories = {}
+    months = [(today.replace(day=1) - timedelta(days=30*i)).strftime('%Y-%m') for i in reversed(range(6))]
+    income_series, expense_series = [], []
+    for key in months:
+        income_series.append(sum(float(t.amount or 0) for t in all_tx if t.type == 'Income' and t.date.startswith(key)))
+        expense_series.append(sum(float(t.amount or 0) for t in all_tx if t.type == 'Expense' and t.date.startswith(key)))
+    for t in all_tx:
+        if t.type == 'Expense' and t.date.startswith(month): categories[t.category or 'Other'] = categories.get(t.category or 'Other', 0) + float(t.amount or 0)
+    budgets = Budget.query.filter_by(user_id=current_user.id, month=month).all()
+    for b in budgets:
+        spent = sum(float(t.amount or 0) for t in all_tx if t.type == 'Expense' and t.date.startswith(month) and (b.category == 'Overall' or t.category == b.category))
+        ratio = spent / b.limit_amount if b.limit_amount else 0
+        if ratio >= .8: notice(f"{b.category} budget is at {ratio:.0%}.", f'budget:{b.id}:{month}:{int(ratio >= 1)}')
+    db.session.commit()
+    return render_template('dashboard.html', page_title='Overview', income=income, expense=expense,
+        balance=income-expense, month_income=mi, month_expense=me, month_savings=mi-me,
+        transactions=Transaction.query.filter_by(user_id=current_user.id).order_by(Transaction.date.desc(), Transaction.id.desc()).limit(8).all(),
+        chart_months=months, income_series=income_series, expense_series=expense_series,
+        category_labels=list(categories), category_values=list(categories.values()), budgets=budgets,
+        goals=SavingsGoal.query.filter_by(user_id=current_user.id).order_by(SavingsGoal.id.desc()).limit(3).all(),
+        upcoming=RecurringPayment.query.filter_by(user_id=current_user.id, active=True).order_by(RecurringPayment.next_date).limit(4).all())
+
+
+@app.route('/transactions')
+@login_required
+def transactions():
+    q = Transaction.query.filter_by(user_id=current_user.id)
+    search = request.args.get('search', '').strip()
+    kind = request.args.get('type', '')
+    category = request.args.get('category', '')
+    start, end = request.args.get('start', ''), request.args.get('end', '')
+    if search: q = q.filter(Transaction.title.ilike(f'%{search}%'))
+    if kind in ('Income', 'Expense'): q = q.filter_by(type=kind)
+    if category: q = q.filter_by(category=category)
+    if start: q = q.filter(Transaction.date >= start)
+    if end: q = q.filter(Transaction.date <= end)
+    sort = request.args.get('sort', 'date')
+    q = q.order_by(Transaction.amount.asc() if sort == 'amount' else Transaction.date.desc())
+    pagination = q.paginate(page=request.args.get('page', 1, type=int), per_page=20, error_out=False)
+    categories = [r[0] for r in db.session.query(Transaction.category).filter_by(user_id=current_user.id).distinct().all() if r[0]]
+    return render_template('transactions.html', page_title='Transactions', transactions=pagination, categories=categories)
+
+
+def save_transaction(item=None):
+    title = request.form.get('title', '').strip()
+    category = request.form.get('category', '').strip()
+    kind = request.form.get('type', '')
+    try:
+        amount = Decimal(request.form.get('amount', ''))
+        txn_date = date.fromisoformat(request.form.get('date', ''))
+    except (InvalidOperation, ValueError):
+        flash('Enter a valid positive amount and date.', 'danger'); return False
+    if not title or not category or amount <= 0 or kind not in ('Income', 'Expense'):
+        flash('Complete all fields with a positive amount and valid type.', 'danger'); return False
+    if item is None: item = Transaction(user_id=current_user.id)
+    item.title, item.category, item.type = title[:100], category[:50], kind
+    item.amount, item.date = float(amount), txn_date.isoformat()
+    item.description = request.form.get('description', '').strip()[:2000]
+    upload = request.files.get('receipt')
+    if upload and upload.filename:
+        ext = upload.filename.rsplit('.', 1)[-1].lower() if '.' in upload.filename else ''
+        if ext not in {'jpg', 'jpeg', 'png'}:
+            flash('Receipt must be a JPG or PNG image.', 'danger'); return False
+        filename = secure_filename(f'{current_user.id}_{secrets.token_hex(12)}.{ext}')
+        upload.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+        if item.receipt_filename:
+            try: os.remove(os.path.join(app.config['UPLOAD_FOLDER'], item.receipt_filename))
+            except OSError: pass
+        item.receipt_filename = filename
+    db.session.add(item); db.session.commit(); return True
+
+
+@app.route('/add_transaction', methods=['GET', 'POST'])
 @login_required
 def add_transaction():
-
-    if request.method == 'POST':
-
-        transaction = Transaction(
-
-            title=request.form['title'],
-
-            amount=request.form['amount'],
-
-            category=request.form['category'],
-
-            type=request.form['type'],
-
-            date=request.form['date'],
-
-            user_id=current_user.id
-
-        )
-
-        db.session.add(transaction)
-
-        db.session.commit()
-
-        flash(
-            'Transaction added successfully!',
-            'success'
-        )
-
-        return redirect(
-            url_for('dashboard')
-        )
-
-    return render_template(
-        'add_transaction.html'
-    )
+    if request.method == 'POST' and save_transaction():
+        flash('Transaction saved.', 'success'); return redirect(url_for('transactions'))
+    return render_template('transaction_form.html', page_title='Add transaction', transaction=None)
 
 
-# =========================
-# DELETE TRANSACTION
-# =========================
-
-@app.route('/delete_transaction/<int:id>')
-@login_required
-def delete_transaction(id):
-
-    transaction = Transaction.query.get_or_404(id)
-
-    if transaction.user_id != current_user.id:
-
-        return "Unauthorized Access"
-
-    db.session.delete(transaction)
-
-    db.session.commit()
-
-    flash(
-        'Transaction deleted successfully!',
-        'danger'
-    )
-
-    return redirect(
-        url_for('dashboard')
-    )
-
-
-# =========================
-# EDIT TRANSACTION
-# =========================
-
-@app.route(
-    '/edit_transaction/<int:id>',
-    methods=['GET', 'POST']
-)
+@app.route('/edit_transaction/<int:id>', methods=['GET', 'POST'])
 @login_required
 def edit_transaction(id):
+    item = owned_tx(id)
+    if request.method == 'POST' and save_transaction(item):
+        flash('Transaction updated.', 'success'); return redirect(url_for('transactions'))
+    return render_template('transaction_form.html', page_title='Edit transaction', transaction=item)
 
-    transaction = Transaction.query.get_or_404(id)
 
-    if transaction.user_id != current_user.id:
+@app.route('/delete_transaction/<int:id>', methods=['POST'])
+@login_required
+def delete_transaction(id):
+    item = owned_tx(id)
+    if item.receipt_filename:
+        try: os.remove(os.path.join(app.config['UPLOAD_FOLDER'], item.receipt_filename))
+        except OSError: pass
+    db.session.delete(item); db.session.commit(); flash('Transaction deleted.', 'success')
+    return redirect(request.referrer or url_for('transactions'))
 
-        return "Unauthorized Access"
 
+@app.route('/receipt/<int:id>')
+@login_required
+def receipt(id):
+    item = owned_tx(id)
+    if not item.receipt_filename: abort(404)
+    return send_from_directory(app.config['UPLOAD_FOLDER'], item.receipt_filename, as_attachment=False)
+
+
+@app.route('/budgets', methods=['GET', 'POST'])
+@login_required
+def budgets():
+    month = request.values.get('month', current_month())
     if request.method == 'POST':
-
-        transaction.title = request.form['title']
-
-        transaction.amount = request.form['amount']
-
-        transaction.category = request.form['category']
-
-        transaction.type = request.form['type']
-
-        transaction.date = request.form['date']
-
-        db.session.commit()
-
-        flash(
-            'Transaction updated successfully!',
-            'success'
-        )
-
-        return redirect(
-            url_for('dashboard')
-        )
-
-    return render_template(
-
-        'edit_transaction.html',
-
-        transaction=transaction
-
-    )
+        category = request.form.get('category', 'Overall').strip() or 'Overall'
+        try: limit = float(request.form.get('limit', ''))
+        except ValueError: limit = 0
+        if limit <= 0 or len(month) != 7:
+            flash('Enter a valid month and budget amount.', 'danger')
+        elif Budget.query.filter_by(user_id=current_user.id, month=month, category=category).first():
+            flash('A budget already exists for that category and month.', 'warning')
+        else:
+            db.session.add(Budget(user_id=current_user.id, month=month, category=category, limit_amount=limit)); db.session.commit()
+            flash('Budget created.', 'success')
+        return redirect(url_for('budgets', month=month))
+    rows = Budget.query.filter_by(user_id=current_user.id, month=month).all()
+    details = []
+    for b in rows:
+        spent = sum(float(t.amount or 0) for t in Transaction.query.filter_by(user_id=current_user.id, type='Expense', category=b.category).filter(Transaction.date.startswith(month)).all())
+        details.append({'budget': b, 'spent': spent, 'ratio': min(spent / b.limit_amount * 100, 100), 'over': max(spent-b.limit_amount, 0)})
+    return render_template('feature.html', page_title='Budgets', feature='budgets', month=month, details=details)
 
 
-# =========================
-# CSV DOWNLOAD
-# =========================
+@app.route('/budgets/<int:id>/delete', methods=['POST'])
+@login_required
+def delete_budget(id):
+    db.session.delete(owned(Budget, id)); db.session.commit(); return redirect(url_for('budgets'))
+
+
+@app.route('/goals', methods=['GET', 'POST'])
+@login_required
+def goals():
+    if request.method == 'POST':
+        try: target, saved = float(request.form.get('target', '')), float(request.form.get('saved', '0') or 0)
+        except ValueError: target, saved = 0, -1
+        name = request.form.get('name', '').strip()
+        if not name or target <= 0 or saved < 0 or saved > target:
+            flash('Enter a goal name and valid non-negative amounts.', 'danger')
+        else:
+            db.session.add(SavingsGoal(user_id=current_user.id, name=name[:100], target_amount=target, saved_amount=saved, target_date=request.form.get('target_date') or None)); db.session.commit(); flash('Savings goal created.', 'success')
+        return redirect(url_for('goals'))
+    return render_template('feature.html', page_title='Savings goals', feature='goals', goals= SavingsGoal.query.filter_by(user_id=current_user.id).all())
+
+
+@app.route('/goals/<int:id>/contribute', methods=['POST'])
+@login_required
+def contribute_goal(id):
+    goal = owned(SavingsGoal, id)
+    try: amount = float(request.form.get('amount', ''))
+    except ValueError: amount = 0
+    if amount <= 0: flash('Contribution must be positive.', 'danger')
+    else:
+        goal.saved_amount = min(goal.target_amount, goal.saved_amount + amount)
+        if goal.saved_amount >= goal.target_amount: notice(f"Savings goal '{goal.name}' completed!", f'goal:{goal.id}:complete')
+        db.session.commit(); flash('Contribution added.', 'success')
+    return redirect(url_for('goals'))
+
+
+@app.route('/goals/<int:id>/delete', methods=['POST'])
+@login_required
+def delete_goal(id):
+    db.session.delete(owned(SavingsGoal, id)); db.session.commit(); return redirect(url_for('goals'))
+
+
+@app.route('/recurring', methods=['GET', 'POST'])
+@login_required
+def recurring():
+    if request.method == 'POST':
+        try: amount = float(request.form.get('amount', '')); due = date.fromisoformat(request.form.get('next_date', ''))
+        except ValueError: amount, due = 0, None
+        freq, kind = request.form.get('frequency'), request.form.get('type')
+        if amount <= 0 or due is None or freq not in ('weekly', 'monthly', 'yearly') or kind not in ('Income', 'Expense'):
+            flash('Check the recurring payment details.', 'danger')
+        else:
+            db.session.add(RecurringPayment(user_id=current_user.id, title=request.form.get('title','').strip()[:100], amount=amount, category=request.form.get('category','Other')[:50], type=kind, frequency=freq, next_date=due.isoformat(), end_date=request.form.get('end_date') or None)); db.session.commit(); flash('Recurring payment added.', 'success')
+        return redirect(url_for('recurring'))
+    return render_template('feature.html', page_title='Recurring payments', feature='recurring', payments=RecurringPayment.query.filter_by(user_id=current_user.id).order_by(RecurringPayment.next_date).all())
+
+
+@app.route('/recurring/<int:id>/toggle', methods=['POST'])
+@login_required
+def toggle_recurring(id):
+    item = owned(RecurringPayment, id); item.active = not item.active; db.session.commit(); return redirect(url_for('recurring'))
+
+
+@app.route('/recurring/<int:id>/delete', methods=['POST'])
+@login_required
+def delete_recurring(id):
+    db.session.delete(owned(RecurringPayment, id)); db.session.commit(); return redirect(url_for('recurring'))
+
+
+@app.route('/notifications')
+@login_required
+def notifications():
+    rows = Notice.query.filter_by(user_id=current_user.id).order_by(Notice.created_at.desc()).all()
+    return render_template('feature.html', page_title='Notifications', feature='notifications', notices=rows)
+
+
+@app.route('/notifications/read', methods=['POST'])
+@login_required
+def read_notifications():
+    Notice.query.filter_by(user_id=current_user.id).update({'read': True}); db.session.commit(); return redirect(url_for('notifications'))
+
+
+@app.route('/analytics')
+@login_required
+def analytics():
+    rows = Transaction.query.filter_by(user_id=current_user.id).all()
+    month = current_month(); this_exp = sum(float(t.amount) for t in rows if t.type == 'Expense' and t.date.startswith(month))
+    this_inc = sum(float(t.amount) for t in rows if t.type == 'Income' and t.date.startswith(month))
+    prior_date = date.today().replace(day=1) - timedelta(days=1); prior = prior_date.strftime('%Y-%m')
+    prior_exp = sum(float(t.amount) for t in rows if t.type == 'Expense' and t.date.startswith(prior))
+    cat = {}
+    for t in rows:
+        if t.type == 'Expense' and t.date.startswith(month): cat[t.category or 'Other'] = cat.get(t.category or 'Other', 0) + float(t.amount)
+    insight = (f"Expenses are up {((this_exp-prior_exp)/prior_exp*100):.0f}% over last month." if prior_exp and this_exp > prior_exp else f"Expenses are down {((prior_exp-this_exp)/prior_exp*100):.0f}% compared with last month." if prior_exp and this_exp < prior_exp else 'Not enough prior-month expense data for a comparison.')
+    if cat: insight += f" {max(cat, key=cat.get)} is your highest spending category this month."
+    if this_inc: insight += f" You saved {(this_inc-this_exp)/this_inc*100:.0f}% of this month's income."
+    return render_template('feature.html', page_title='Analytics & insights', feature='analytics', this_income=this_inc, this_expense=this_exp, prior_expense=prior_exp, insight=insight, category_labels=list(cat), category_values=list(cat.values()))
+
+
+@app.route('/calendar')
+@app.route('/calender')
+@login_required
+def calendar():
+    month = request.args.get('month', current_month())
+    rows = Transaction.query.filter_by(user_id=current_user.id).filter(Transaction.date.startswith(month)).order_by(Transaction.date).all()
+    return render_template('feature.html', page_title='Calendar', feature='calendar', month=month, transactions=rows, payments=RecurringPayment.query.filter_by(user_id=current_user.id, active=True).all())
+
+
+@app.route('/reports')
+@login_required
+def reports():
+    return render_template('feature.html', page_title='Reports & exports', feature='reports')
+
 
 @app.route('/download_csv')
 @login_required
 def download_csv():
-
-    transactions = Transaction.query.filter_by(
-        user_id=current_user.id
-    ).all()
-
-    output = BytesIO()
-
-    data = "Title,Category,Type,Amount,Date\n"
-
-    for transaction in transactions:
-
-        formatted_date = transaction.date.replace(
-            '-',
-            '/'
-        )
-
-        data += (
-
-            f"{transaction.title},"
-            f"{transaction.category},"
-            f"{transaction.type},"
-            f"{transaction.amount},"
-            f"{formatted_date}\n"
-
-        )
-
-    output.write(
-        data.encode('utf-8')
-    )
-
-    output.seek(0)
-
-    response = make_response(
-        output.getvalue()
-    )
-
-    response.headers[
-        "Content-Disposition"
-    ] = (
-        "attachment; filename=transactions.csv"
-    )
-
-    response.headers[
-        "Content-type"
-    ] = "text/csv"
-
-    return response
-
-
-# =========================
-# PDF DOWNLOAD — PREMIUM
-# =========================
-
-# ── Colour palette ──────────────────────────────
-_C_BG       = colors.HexColor('#0a0a14')
-_C_SURFACE  = colors.HexColor('#111122')
-_C_ACCENT   = colors.HexColor('#6366f1')
-_C_ACCENT2  = colors.HexColor('#8b5cf6')
-_C_CYAN     = colors.HexColor('#06b6d4')
-_C_GREEN    = colors.HexColor('#10d9a0')
-_C_RED      = colors.HexColor('#f43f5e')
-_C_AMBER    = colors.HexColor('#f59e0b')
-_C_WHITE    = colors.HexColor('#f0f0ff')
-_C_MUTED    = colors.HexColor('#6b7280')
-_C_BORDER   = colors.HexColor('#1e1e38')
-_C_ROW_ALT  = colors.HexColor('#0f0f22')
-
-
-def _fmt(amount):
-    """Format rupee amount."""
-    return f"\u20b9 {amount:,.2f}"
-
-
-def _build_header(c, width, height, user_name):
-    """Draw premium header on each page."""
-    # Dark header band
-    c.setFillColor(_C_BG)
-    c.rect(0, height - 72*mm, width, 72*mm, fill=1, stroke=0)
-
-    # Accent gradient bar (simulated with two rects)
-    c.setFillColor(_C_ACCENT)
-    c.rect(0, height - 2.5*mm, width * 0.55, 2.5*mm, fill=1, stroke=0)
-    c.setFillColor(_C_CYAN)
-    c.rect(width * 0.55, height - 2.5*mm, width * 0.45, 2.5*mm, fill=1, stroke=0)
-
-    # Logo mark — small square with T
-    lx, ly = 15*mm, height - 50*mm
-    c.setFillColor(_C_ACCENT)
-    c.roundRect(lx, ly, 10*mm, 10*mm, 2*mm, fill=1, stroke=0)
-    c.setFillColor(_C_WHITE)
-    c.setFont("Helvetica-Bold", 9)
-    c.drawCentredString(lx + 5*mm, ly + 3.2*mm, "T")
-
-    # Brand name
-    c.setFont("Helvetica-Bold", 18)
-    c.setFillColor(_C_WHITE)
-    c.drawString(lx + 13*mm, ly + 2.8*mm, "TRACKIFY")
-
-    # Tagline
-    c.setFont("Helvetica", 7)
-    c.setFillColor(_C_MUTED)
-    c.drawString(lx + 13*mm, ly - 3*mm, "Financial Intelligence Report")
-
-    # Right: report meta
-    c.setFont("Helvetica-Bold", 9)
-    c.setFillColor(_C_MUTED)
-    date_str = datetime.date.today().strftime("%B %d, %Y")
-    c.drawRightString(width - 15*mm, height - 22*mm, f"Generated: {date_str}")
-    c.setFillColor(_C_WHITE)
-    c.setFont("Helvetica", 9)
-    c.drawRightString(width - 15*mm, height - 29*mm, f"Prepared for: {user_name}")
-
-    # Separator line
-    c.setStrokeColor(_C_BORDER)
-    c.setLineWidth(0.5)
-    c.line(15*mm, height - 73*mm, width - 15*mm, height - 73*mm)
-
-
-def _build_summary_cards(c, width, top_y, total_income, total_expense, balance, total_tx):
-    """Draw 4 summary stat cards in a row."""
-    cards = [
-        ("Total Balance", _fmt(balance),       _C_ACCENT,  "Net Position"),
-        ("Total Income",  _fmt(total_income),  _C_GREEN,   f"{total_tx} Transactions"),
-        ("Total Expense", _fmt(total_expense), _C_RED,     "All categories"),
-        ("Savings Rate",  f"{(balance/total_income*100):.1f}%" if total_income else "N/A",
-                                               _C_CYAN,    "Of total income"),
-    ]
-
-    card_w  = (width - 30*mm - 3 * 4*mm) / 4
-    card_h  = 28*mm
-    gap     = 4*mm
-    cx      = 15*mm
-
-    for label, value, accent_col, sub in cards:
-        cy = top_y - card_h
-
-        # Card background
-        c.setFillColor(_C_SURFACE)
-        c.roundRect(cx, cy, card_w, card_h, 2*mm, fill=1, stroke=0)
-
-        # Left accent bar
-        c.setFillColor(accent_col)
-        c.roundRect(cx, cy, 1.5*mm, card_h, 0.5*mm, fill=1, stroke=0)
-
-        # Label
-        c.setFont("Helvetica", 7)
-        c.setFillColor(_C_MUTED)
-        c.drawString(cx + 4*mm, cy + card_h - 7*mm, label.upper())
-
-        # Value
-        c.setFont("Helvetica-Bold", 12)
-        c.setFillColor(_C_WHITE)
-        c.drawString(cx + 4*mm, cy + card_h - 17*mm, value)
-
-        # Sub
-        c.setFont("Helvetica", 6.5)
-        c.setFillColor(_C_MUTED)
-        c.drawString(cx + 4*mm, cy + 4*mm, sub)
-
-        cx += card_w + gap
-
-    return top_y - card_h - 8*mm
-
-
-def _build_pie_chart(total_income, total_expense):
-    """Return a ReportLab Drawing with a styled pie chart."""
-    d = Drawing(110*mm, 65*mm)
-
-    # Background
-    bg = Rect(0, 0, 110*mm, 65*mm, fillColor=_C_SURFACE, strokeColor=None)
-    d.add(bg)
-
-    pie = Pie()
-    pie.x           = 10*mm
-    pie.y           = 8*mm
-    pie.width       = 45*mm
-    pie.height      = 45*mm
-    pie.data        = [max(total_income, 0.01), max(total_expense, 0.01)]
-    pie.labels      = ['', '']
-    pie.slices[0].fillColor    = _C_GREEN
-    pie.slices[1].fillColor    = _C_RED
-    pie.slices[0].strokeColor  = _C_SURFACE
-    pie.slices[1].strokeColor  = _C_SURFACE
-    pie.slices[0].strokeWidth  = 1.5
-    pie.slices[1].strokeWidth  = 1.5
-    pie.slices[0].popout       = 0
-    pie.slices[1].popout       = 3
-    d.add(pie)
-
-    # Legend
-    lx, ly = 68*mm, 48*mm
-    d.add(Rect(lx, ly, 4*mm, 4*mm, fillColor=_C_GREEN, strokeColor=None))
-    d.add(String(lx + 6*mm, ly + 0.5*mm, "Income",  fontName="Helvetica", fontSize=7, fillColor=_C_WHITE))
-    d.add(Rect(lx, ly - 7*mm, 4*mm, 4*mm, fillColor=_C_RED, strokeColor=None))
-    d.add(String(lx + 6*mm, ly - 6.5*mm, "Expense", fontName="Helvetica", fontSize=7, fillColor=_C_WHITE))
-
-    # Chart title
-    d.add(String(4*mm, 60*mm, "Income vs Expense", fontName="Helvetica-Bold", fontSize=8, fillColor=_C_WHITE))
-
-    return d
-
-
-def _build_bar_chart(category_data):
-    """Return a Drawing with a bar chart of top categories."""
-    d = Drawing(110*mm, 65*mm)
-    bg = Rect(0, 0, 110*mm, 65*mm, fillColor=_C_SURFACE, strokeColor=None)
-    d.add(bg)
-
-    if not category_data:
-        d.add(String(20*mm, 30*mm, "No expense data", fontName="Helvetica", fontSize=8, fillColor=_C_MUTED))
-        return d
-
-    top = sorted(category_data.items(), key=lambda x: x[1], reverse=True)[:5]
-    labels = [k[:10] for k, _ in top]
-    values = [v for _, v in top]
-
-    bc = VerticalBarChart()
-    bc.x            = 12*mm
-    bc.y            = 12*mm
-    bc.width        = 90*mm
-    bc.height       = 42*mm
-    bc.data         = [values]
-    bc.categoryAxis.categoryNames = labels
-    bc.categoryAxis.labels.fontSize  = 6
-    bc.categoryAxis.labels.fillColor = _C_MUTED
-    bc.categoryAxis.labels.angle     = 15
-    bc.valueAxis.labels.fontSize     = 6
-    bc.valueAxis.labels.fillColor    = _C_MUTED
-    bc.valueAxis.strokeColor         = _C_BORDER
-    bc.categoryAxis.strokeColor      = _C_BORDER
-    bc.bars[0].fillColor             = _C_ACCENT
-    bc.bars[0].strokeColor           = None
-    bc.valueAxis.gridStrokeColor     = _C_BORDER
-    bc.valueAxis.gridStrokeDashArray = [1, 2]
-
-    d.add(bc)
-    d.add(String(4*mm, 60*mm, "Top Expense Categories", fontName="Helvetica-Bold", fontSize=8, fillColor=_C_WHITE))
-    return d
+    output = io.StringIO(); writer = csv.writer(output); writer.writerow(['Title','Category','Type','Amount','Date','Description'])
+    for t in Transaction.query.filter_by(user_id=current_user.id).order_by(Transaction.date.desc()).all(): writer.writerow([t.title,t.category,t.type,t.amount,t.date,t.description or ''])
+    response = make_response('\ufeff' + output.getvalue()); response.headers['Content-Type'] = 'text/csv; charset=utf-8'; response.headers['Content-Disposition'] = 'attachment; filename=trackiy-transactions.csv'; return response
 
 
 @app.route('/download_report')
 @login_required
 def download_report():
-
-    transactions = Transaction.query.filter_by(
-        user_id=current_user.id
-    ).order_by(Transaction.date.desc()).all()
-
-    # Compute stats
-    total_income  = 0.0
-    total_expense = 0.0
-    category_data = {}
-
-    for tx in transactions:
-        amt = float(tx.amount)
-        if tx.type == "Income":
-            total_income += amt
-        else:
-            total_expense += amt
-            category_data[tx.category] = category_data.get(tx.category, 0) + amt
-
-    balance  = total_income - total_expense
-    total_tx = len(transactions)
-
-    # ── Build PDF ──────────────────────────────────────
-    buffer = BytesIO()
-    page_w, page_h = A4
-
-    c = canvas.Canvas(buffer, pagesize=A4)
-    c.setTitle("TRACKIFY Financial Report")
-
-    # ─ Page 1 ─────────────────────────────────────────
-    c.setFillColor(_C_BG)
-    c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
-
-    _build_header(c, page_w, page_h, current_user.name)
-
-    # Section: Financial Summary
-    y = page_h - 80*mm
-    c.setFont("Helvetica-Bold", 10)
-    c.setFillColor(_C_WHITE)
-    c.drawString(15*mm, y, "FINANCIAL SUMMARY")
-    c.setFillColor(_C_ACCENT)
-    c.rect(15*mm, y - 1.5*mm, 30*mm, 0.5*mm, fill=1, stroke=0)
-    y -= 8*mm
-
-    y = _build_summary_cards(c, page_w, y, total_income, total_expense, balance, total_tx)
-
-    # Section: Charts
-    y -= 4*mm
-    c.setFont("Helvetica-Bold", 10)
-    c.setFillColor(_C_WHITE)
-    c.drawString(15*mm, y, "ANALYTICS OVERVIEW")
-    c.setFillColor(_C_ACCENT)
-    c.rect(15*mm, y - 1.5*mm, 33*mm, 0.5*mm, fill=1, stroke=0)
-    y -= 6*mm
-
-    pie_d = _build_pie_chart(total_income, total_expense)
-    bar_d = _build_bar_chart(category_data)
-    chart_h = 65*mm
-    renderPDF.draw(pie_d, c, 15*mm, y - chart_h)
-    renderPDF.draw(bar_d, c, page_w/2 + 2*mm, y - chart_h)
-    y -= chart_h + 10*mm
-
-    # Section: Transaction Table header
-    c.setFont("Helvetica-Bold", 10)
-    c.setFillColor(_C_WHITE)
-    c.drawString(15*mm, y, "TRANSACTION HISTORY")
-    c.setFillColor(_C_ACCENT)
-    c.rect(15*mm, y - 1.5*mm, 42*mm, 0.5*mm, fill=1, stroke=0)
-    y -= 8*mm
-
-    # Table header row
-    cols     = [55*mm, 35*mm, 22*mm, 28*mm, 35*mm]
-    headers  = ["Title", "Category", "Type", "Date", "Amount"]
-    col_x    = 15*mm
-    row_h    = 7*mm
-
-    # Header bg
-    c.setFillColor(_C_ACCENT)
-    c.rect(15*mm, y - row_h, sum(cols), row_h, fill=1, stroke=0)
-    c.setFillColor(_C_WHITE)
-    c.setFont("Helvetica-Bold", 7.5)
-    cx = col_x
-    for i, h in enumerate(headers):
-        c.drawString(cx + 2*mm, y - row_h + 2.2*mm, h)
-        cx += cols[i]
-    y -= row_h
-
-    # Data rows
-    for idx, tx in enumerate(transactions):
-        if y < 20*mm:
-            # Footer
-            c.setFont("Helvetica", 7)
-            c.setFillColor(_C_MUTED)
-            c.drawCentredString(page_w/2, 10*mm, "TRACKIFY · Confidential Financial Report")
-            c.showPage()
-            # New page bg
-            c.setFillColor(_C_BG)
-            c.rect(0, 0, page_w, page_h, fill=1, stroke=0)
-            _build_header(c, page_w, page_h, current_user.name)
-            y = page_h - 80*mm
-            # Reprint header row
-            c.setFillColor(_C_ACCENT)
-            c.rect(15*mm, y - row_h, sum(cols), row_h, fill=1, stroke=0)
-            c.setFillColor(_C_WHITE)
-            c.setFont("Helvetica-Bold", 7.5)
-            cx = col_x
-            for i, h in enumerate(headers):
-                c.drawString(cx + 2*mm, y - row_h + 2.2*mm, h)
-                cx += cols[i]
-            y -= row_h
-
-        # Alternating row bg
-        row_bg = _C_ROW_ALT if idx % 2 == 0 else _C_SURFACE
-        c.setFillColor(row_bg)
-        c.rect(15*mm, y - row_h, sum(cols), row_h, fill=1, stroke=0)
-
-        # Type colour pill
-        type_col = _C_GREEN if tx.type == "Income" else _C_RED
-
-        c.setFont("Helvetica", 7.2)
-        c.setFillColor(_C_WHITE)
-
-        values = [
-            str(tx.title)[:30],
-            str(tx.category)[:18],
-            "",                   # type pill handled separately
-            str(tx.date),
-            f"{'+ ' if tx.type=='Income' else '- '}{_fmt(float(tx.amount))}",
-        ]
-
-        cx = col_x
-        for i, val in enumerate(values):
-            if i == 2:
-                # Coloured pill for type
-                pill_x  = cx + 1*mm
-                pill_y  = y - row_h + 1.5*mm
-                pill_w  = 18*mm
-                pill_h  = 4*mm
-                c.setFillColor(type_col)
-                c.roundRect(pill_x, pill_y, pill_w, pill_h, 1*mm, fill=1, stroke=0)
-                c.setFillColor(_C_WHITE)
-                c.setFont("Helvetica-Bold", 6.5)
-                c.drawCentredString(pill_x + pill_w/2, pill_y + 1.1*mm, tx.type)
-                c.setFont("Helvetica", 7.2)
-            else:
-                # Amount colour
-                if i == 4:
-                    c.setFillColor(_C_GREEN if tx.type == "Income" else _C_RED)
-                else:
-                    c.setFillColor(_C_WHITE)
-                c.drawString(cx + 2*mm, y - row_h + 2.3*mm, val)
-            cx += cols[i]
-
-        # Row bottom border
-        c.setStrokeColor(_C_BORDER)
-        c.setLineWidth(0.3)
-        c.line(15*mm, y - row_h, 15*mm + sum(cols), y - row_h)
-
-        y -= row_h
-
-    # Page footer
-    c.setFont("Helvetica", 7)
-    c.setFillColor(_C_MUTED)
-    c.drawCentredString(page_w/2, 10*mm, "TRACKIFY · Confidential Financial Report · " + datetime.date.today().strftime("%Y"))
-
-    c.save()
-    buffer.seek(0)
-
-    response = make_response(buffer.getvalue())
-    response.headers['Content-Type']        = 'application/pdf'
-    response.headers['Content-Disposition'] = 'attachment; filename=trackify_report.pdf'
-    return response
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    rows = Transaction.query.filter_by(user_id=current_user.id).order_by(Transaction.date.desc()).all()
+    buf = io.BytesIO(); doc = SimpleDocTemplate(buf, pagesize=A4); styles = getSampleStyleSheet()
+    income = sum(float(t.amount) for t in rows if t.type == 'Income'); expenses = sum(float(t.amount) for t in rows if t.type == 'Expense')
+    data = [['Date','Title','Category','Type','Amount']] + [[t.date,t.title,t.category,t.type,f'₹{t.amount:,.2f}'] for t in rows]
+    table = Table(data, repeatRows=1, colWidths=[65,145,100,65,90]); table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#25345b')),('TEXTCOLOR',(0,0),(-1,0),colors.white),('GRID',(0,0),(-1,-1),.3,colors.HexColor('#d9deea')),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f4f6fb')]),('FONTSIZE',(0,0),(-1,-1),8)]))
+    doc.build([Paragraph('TRACKIY · Financial report', styles['Title']), Paragraph(f"Prepared for {current_user.name} · Generated {date.today().isoformat()}", styles['Normal']), Spacer(1,14), Paragraph(f'Income ₹{income:,.2f} · Expenses ₹{expenses:,.2f} · Net ₹{income-expenses:,.2f}', styles['Heading2']), Spacer(1,12),table])
+    response=make_response(buf.getvalue()); response.headers['Content-Type']='application/pdf'; response.headers['Content-Disposition']='attachment; filename=trackiy-report.pdf'; return response
 
 
-# =========================
-# PROFILE PAGE
-# =========================
-
-@app.route('/profile', methods=['GET', 'POST'])
+@app.route('/profile', methods=['GET','POST'])
 @login_required
 def profile():
-
     if request.method == 'POST':
-
-        new_password = request.form['password']
-
-        current_user.password = generate_password_hash(
-            new_password
-        )
-
-        db.session.commit()
-
-        flash(
-            'Password updated successfully!',
-            'success'
-        )
-
-        return redirect(
-            url_for('profile')
-        )
-
-    return render_template(
-        'profile.html'
-    )
+        old, password = request.form.get('current_password',''), request.form.get('password','')
+        if not check_password_hash(current_user.password, old): flash('Current password is incorrect.', 'danger')
+        elif len(password) < 8: flash('New password must be at least 8 characters.', 'danger')
+        else: current_user.password=generate_password_hash(password); db.session.commit(); flash('Password updated.', 'success')
+    return render_template('profile.html', page_title='Profile')
 
 
-# =========================
-# LOGOUT
-# =========================
-
-@app.route('/logout')
+@app.route('/settings', methods=['GET','POST'])
 @login_required
-def logout():
-
-    logout_user()
-
-    flash(
-        'Logged out successfully!',
-        'warning'
-    )
-
-    return redirect(
-        url_for('home')
-    )
+def settings():
+    pref=Preference.query.filter_by(user_id=current_user.id).first()
+    if pref is None: pref=Preference(user_id=current_user.id); db.session.add(pref)
+    if request.method == 'POST':
+        pref.theme=request.form.get('theme') if request.form.get('theme') in ('light','dark') else 'light'
+        pref.currency=request.form.get('currency') if request.form.get('currency') in ('INR','USD','EUR','GBP') else 'INR'
+        db.session.commit(); flash('Preferences saved.', 'success'); return redirect(url_for('settings'))
+    return render_template('feature.html', page_title='Settings', feature='settings', preference=pref)
 
 
-# =========================
-# RUN WEBSITE
-# =========================
+@app.errorhandler(413)
+def too_large(_error):
+    flash('Receipt images must be smaller than 5 MB.', 'danger')
+    return redirect(request.referrer or url_for('transactions'))
 
-if __name__ == "__main__":
 
-    with app.app_context():
-
-        db.create_all()
-
-    app.run(debug=True)
+if __name__ == '__main__':
+    with app.app_context(): ensure_schema()
+    app.run(debug=os.environ.get('FLASK_DEBUG') == '1')
